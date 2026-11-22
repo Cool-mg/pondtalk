@@ -1,0 +1,32 @@
+# Codemagic build for the Pondtalk Android app (Capacitor + Vite).
+# Produces an installable debug APK. No environment variables or secrets are needed for this.
+# A Play Store release needs a signing keystore: see the note at the bottom.
+workflows:
+  android-debug:
+    name: Pondtalk Android (debug APK)
+    instance_type: linux_x2
+    max_build_duration: 30
+    environment:
+      node: 20
+      java: 17
+    scripts:
+      - name: Install web dependencies
+        script: npm ci
+      - name: Build the web app
+        script: npm run build
+      - name: Copy the web build into the Android project
+        script: npx cap sync android
+      - name: Tell Gradle where the Android SDK is
+        script: echo "sdk.dir=$ANDROID_SDK_ROOT" > "$CM_BUILD_DIR/android/local.properties"
+      - name: Build the debug APK
+        script: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+    artifacts:
+      - android/app/build/outputs/**/*.apk
+
+# Play Store release (later): upload a keystore under Codemagic > Teams > Code signing identities,
+# reference it here with `environment: android_signing: [<keystore name>]`, add a signingConfig
+# to android/app/build.gradle that reads CM_KEYSTORE_PATH / CM_KEYSTORE_PASSWORD /
+# CM_KEY_ALIAS / CM_KEY_PASSWORD, and build with `./gradlew bundleRelease`.

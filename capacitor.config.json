@@ -1,0 +1,8 @@
+{
+  "appId": "com.pondtalk.app",
+  "appName": "Pondtalk",
+  "webDir": "dist",
+  "backgroundColor": "#EAF4FF",
+  "server": { "androidScheme": "https" },
+  "android": { "allowMixedContent": false }
+}
