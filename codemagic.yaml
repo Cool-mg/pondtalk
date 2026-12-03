@@ -57,7 +57,39 @@ workflows:
       - Pondtalk-simulator.zip
 
   # ---------------------------------------------------------------------------------------------
-  # iOS 2: signed build uploaded to TestFlight (this is the one that installs on a real iPhone).
+  # iOS 2: UNSIGNED .ipa for a real iPhone/iPad. Needs NO paid Apple account. The .ipa is not
+  # signed, so it will not install by itself: sign and install it from your PC with Sideloadly
+  # (or AltStore) using a free Apple ID. A free Apple ID's install lasts 7 days, then re-install.
+  # ---------------------------------------------------------------------------------------------
+  ios-unsigned-ipa:
+    name: Pondtalk iOS (unsigned .ipa for Sideloadly)
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      node: 20
+      xcode: latest
+      cocoapods: default
+    scripts:
+      - name: Install web dependencies
+        script: npm ci
+      - name: Build the web app
+        script: npm run build
+      - name: Copy the web build into the iOS project and install pods
+        script: npx cap sync ios
+      - name: Build for real devices without signing
+        script: |
+          xcodebuild build             -workspace ios/App/App.xcworkspace             -scheme App             -configuration Release             -sdk iphoneos             -destination 'generic/platform=iOS'             -derivedDataPath "$CM_BUILD_DIR/DerivedData"             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=""
+      - name: Package Pondtalk-unsigned.ipa
+        script: |
+          mkdir -p "$CM_BUILD_DIR/ipa/Payload"
+          cp -R "$CM_BUILD_DIR/DerivedData/Build/Products/Release-iphoneos/App.app" "$CM_BUILD_DIR/ipa/Payload/"
+          cd "$CM_BUILD_DIR/ipa"
+          zip -qr "$CM_BUILD_DIR/Pondtalk-unsigned.ipa" Payload
+    artifacts:
+      - Pondtalk-unsigned.ipa
+
+  # ---------------------------------------------------------------------------------------------
+  # iOS 3: signed build uploaded to TestFlight (this is the one that installs on a real iPhone).
   # Needs a paid Apple Developer Program account. One-time setup in Codemagic:
   #   1. Teams > Integrations > App Store Connect: add an API key. Put the name you give it in
   #      `integrations.app_store_connect` below (currently "Pondtalk").
