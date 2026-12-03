@@ -417,12 +417,17 @@ function speak(text, code) {
     window.speechSynthesis.speak(u);
   } catch { /* ignore */ }
 }
+// Short vibration on phones. Android needs the VIBRATE permission in the manifest; elsewhere it is a no-op.
+function buzz(pattern, muted) {
+  if (muted) return;
+  try { if (navigator.vibrate) navigator.vibrate(pattern); } catch { /* ignore */ }
+}
 let audioCtx = null;
 function beep(kind, muted) {
   if (muted) return;
   try {
     audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
-    const notes = { good: [523, 784], bad: [220, 165], done: [523, 659, 784, 1047] }[kind] || [440];
+    const notes = { good: [523, 784], bad: [220, 165], done: [523, 659, 784, 1047], combo: [659, 784, 988, 1319], buy: [784, 1047, 1319], badge: [523, 659, 784, 1047, 1319] }[kind] || [440];
     notes.forEach((f, i) => {
       const o = audioCtx.createOscillator(), g = audioCtx.createGain();
       o.type = kind === "bad" ? "sawtooth" : "square";
@@ -451,6 +456,66 @@ function frogRows(mood) {
   if (mood === "sad") { r[7] = "OLGGGMMMMMMGGGDO"; r[8] = "OLGGMGGGGGGMGGDO"; }
   return r;
 }
+
+/* ---------------- WARDROBE ----------------
+   Hats are drawn on 4 extra rows ABOVE the frog (so the base FROG sprite never changes).
+   Glasses replace pixels on rows 1-2. Skins just recolour the palette.
+   Every row string must be exactly 16 characters wide. */
+const HAT_ROWS = 4;
+const COSMETICS = {
+  skin_blue:   { slot: "skin", name: "Sky Frog",     cost: 25,  pal: { O: "#0D2D4D", L: "#9BE3FF", G: "#35A7F0", D: "#1E73B8", B: "#E3F6FF" } },
+  skin_pink:   { slot: "skin", name: "Bubblegum",    cost: 25,  pal: { O: "#5A1736", L: "#FFC2DD", G: "#FF6FAF", D: "#D14585", B: "#FFE6F1" } },
+  skin_purple: { slot: "skin", name: "Night Frog",   cost: 40,  pal: { O: "#2A145C", L: "#C9B5FF", G: "#8B5CF6", D: "#5B35B8", B: "#EADFFF" } },
+  skin_gold:   { slot: "skin", name: "Golden Frog",  cost: 100, pal: { O: "#6B4300", L: "#FFF1A8", G: "#FFC93C", D: "#D79A12", B: "#FFF6D0" } },
+  hat_party:   { slot: "hat",  name: "Party Hat",    cost: 30,
+    rows: [".......yy.......", ".......jj.......", "......jhij......", ".....jhihhj....."],
+    pal: { y: "#FFC93C", j: "#7A1630", h: "#FF4B6E", i: "#FFFFFF" } },
+  hat_crown:   { slot: "hat",  name: "Royal Crown",  cost: 80,
+    rows: ["................", "....y..yy..y....", "....yyyyyyyy....", "....YrYYYYrY...."],
+    pal: { y: "#FFC93C", Y: "#C98A00", r: "#FF4B6E" } },
+  hat_wizard:  { slot: "hat",  name: "Wizard Hat",   cost: 60,
+    rows: [".......qq.......", "......qppq......", ".....qppspq.....", "...qqqqqqqqqq..."],
+    pal: { q: "#3B1C86", p: "#7C4DFF", s: "#FFC93C" } },
+  eyes_shades: { slot: "eyes", name: "Cool Shades",  cost: 35,
+    rows: { 1: "..kwkkkkkkwkkk..", 2: "..kkkkk..kkkkk.." },
+    pal: { k: "#1C1B29", w: "#FFFFFF" } },
+};
+/* ---------------- BADGES ----------------
+   Each badge is a pure test over the player's totals. They are checked in ONE place (an effect in App),
+   so it doesn't matter whether a lesson, a purchase or a game caused the change. */
+const BADGES = [
+  { id: "first_leap",   icon: "🐸", name: "First Leap",    desc: "Finish your first lesson",         test: (c) => c.lessons >= 1 },
+  { id: "on_a_roll",    icon: "🔥", name: "On a Roll",     desc: "Reach a 3-day streak",             test: (c) => c.streak >= 3 },
+  { id: "perfect_pond", icon: "💎", name: "Perfect Pond",  desc: "Finish a lesson with no mistakes", test: (c) => c.stats.perfect >= 1 },
+  { id: "combo_king",   icon: "⚡", name: "Combo King",    desc: "Get 6 answers right in a row",     test: (c) => c.stats.bestCombo >= 6 },
+  { id: "gem_hoarder",  icon: "💰", name: "Gem Hoarder",   desc: "Hold 50 gems at once",             test: (c) => c.gems >= 50 },
+  { id: "fashion_frog", icon: "🎩", name: "Fashion Frog",  desc: "Buy something from the wardrobe",  test: (c) => Object.keys(c.owned).length >= 1 },
+  { id: "memory_master",icon: "🃏", name: "Memory Master", desc: "Get 3 stars in Memory Pond",       test: (c) => c.stats.memory3 >= 1 },
+  { id: "polyglot",     icon: "🌍", name: "Polyglot",      desc: "Finish lessons in 2 languages",    test: (c) => c.langs >= 2 },
+  { id: "level_5",      icon: "🏆", name: "Level 5",       desc: "Reach level 5",                    test: (c) => levelOf(c.xp) >= 5 },
+];
+function shuffle(arr) { // Fisher-Yates
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+const COSMETIC_SLOTS = [["skin", "Colours"], ["hat", "Hats"], ["eyes", "Glasses"]];
+const DEFAULT_LOOK = { skin: null, hat: null, eyes: null }; // null = classic green / nothing
+const SkinCtx = React.createContext(DEFAULT_LOOK);
+
+/* Compose the frog (plus hat, glasses and skin colours) into one sprite grid + palette. */
+function composeFrog(mood, look) {
+  const base = frogRows(mood).map((r) => [...r]);
+  const hat = look.hat && COSMETICS[look.hat];
+  const eyes = look.eyes && COSMETICS[look.eyes];
+  const top = Array.from({ length: HAT_ROWS }, (_, i) => [...(hat ? hat.rows[i] : ".".repeat(16))]);
+  if (eyes) for (const [y, row] of Object.entries(eyes.rows)) [...row].forEach((ch, x) => { if (ch !== ".") base[Number(y)][x] = ch; });
+  const skin = look.skin && COSMETICS[look.skin];
+  return {
+    rows: [...top, ...base].map((r) => r.join("")),
+    pal: { ...FROG_PAL, ...(skin ? skin.pal : {}), ...(hat ? hat.pal : {}), ...(eyes ? eyes.pal : {}) },
+  };
+}
 const HEART = [".OO.OO.","OLRRRRO","ORRRRRO",".ORRRO.","..ORO..","...O..."];
 const HEART_PAL = {O:"#7A1630",R:"#FF4B6E",L:"#FFB3C1"};
 const HEART_OFF = {O:"#B7B3C9",R:"#E7E3F5",L:"#F4F2FA"};
@@ -463,12 +528,43 @@ function PixelSprite({ rows, pal, px = 4 }) {
   rows.forEach((r, y) => [...r].forEach((ch, x) => { if (pal[ch]) rects.push(<rect key={x + "-" + y} x={x} y={y} width="1.03" height="1.03" fill={pal[ch]} />); }));
   return <svg width={rows[0].length * px} height={rows.length * px} viewBox={`0 0 ${rows[0].length} ${rows.length}`} shapeRendering="crispEdges" style={{ display: "block" }} aria-hidden="true">{rects}</svg>;
 }
-function PixelFrog({ px = 6, mood = "idle" }) {
+function PixelFrog({ px = 6, mood = "idle", look: lookProp, still = false }) {
+  const ctxLook = React.useContext(SkinCtx);
+  const { rows, pal } = composeFrog(mood, lookProp || ctxLook);
   return (
     <div style={{ perspective: 300, width: 16 * px, height: 14 * px + 12, position: "relative", flexShrink: 0 }}>
-      <div style={{ position: "absolute", bottom: 0, left: "12%", width: "76%", height: px * 1.2, borderRadius: "50%", background: "rgba(28,27,41,.25)", animation: "shadowPulse 2s ease-in-out infinite" }} />
-      <div style={{ animation: "frogBob 2s ease-in-out infinite", transformStyle: "preserve-3d", filter: "drop-shadow(0 4px 0 #123524) drop-shadow(0 9px 0 rgba(18,53,36,.35))" }}>
-        <PixelSprite rows={frogRows(mood)} pal={FROG_PAL} px={px} />
+      <div style={{ position: "absolute", bottom: 0, left: "12%", width: "76%", height: px * 1.2, borderRadius: "50%", background: "rgba(28,27,41,.25)", animation: still ? "none" : "shadowPulse 2s ease-in-out infinite" }} />
+      <div style={{ marginTop: -HAT_ROWS * px, animation: still ? "none" : "frogBob 2s ease-in-out infinite", transformStyle: "preserve-3d", filter: `drop-shadow(0 4px 0 ${pal.O}) drop-shadow(0 9px 0 rgba(18,53,36,.35))` }}>
+        <PixelSprite rows={rows} pal={pal} px={px} />
+      </div>
+    </div>
+  );
+}
+
+/* Lesson progress as a pond: one lily pad per question, and the frog hops to the next pad
+   after every correct answer. A flame trails him while the combo is on. */
+function PondProgress({ solved, total, combo }) {
+  const look = React.useContext(SkinCtx);
+  const { rows, pal } = composeFrog("idle", look);
+  const pads = Math.max(2, total + 1); // a start pad plus one per question
+  const at = (i) => `${((i + 0.5) / pads) * 100}%`;
+  const here = Math.min(solved, pads - 1);
+  return (
+    <div role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={solved} aria-label="Lesson progress"
+      style={{ flex: 1, height: 64, position: "relative", background: "linear-gradient(#BFE6FF, #8FD0F7)", borderRadius: 14, border: "2px solid #6DB9E8" }}>
+      {Array.from({ length: pads }, (_, i) => {
+        const done = i < here, last = i === pads - 1;
+        return (
+          <div key={i} style={{ position: "absolute", left: at(i), top: 50, width: 30, height: 12, marginLeft: -15, borderRadius: "50%", background: last ? C.gold : done ? "#1FA863" : "#29CC7A", border: `2px solid ${last ? C.goldDark : "#1A8F57"}`, boxShadow: "0 2px 0 rgba(18,53,36,.3)", transition: "background 300ms" }}>
+            {last && <Star size={12} color="#fff" fill="#fff" style={{ position: "absolute", left: 7, top: -15 }} />}
+          </div>
+        );
+      })}
+      <div style={{ position: "absolute", left: at(here), bottom: 10, transform: "translateX(-50%)", transition: "left 380ms cubic-bezier(.3,.7,.4,1)" }}>
+        <div key={solved} style={{ animation: solved ? "frogHop 380ms ease-out" : "none", position: "relative" }}>
+          {combo >= 3 && <div style={{ position: "absolute", left: -20, top: 10, animation: "flicker 500ms steps(2) infinite" }}><PixelSprite rows={FLAME} pal={FLAME_PAL} px={3} /></div>}
+          <div style={{ marginTop: -HAT_ROWS * 3 }}><PixelSprite rows={rows} pal={pal} px={3} /></div>
+        </div>
       </div>
     </div>
   );
@@ -601,6 +697,15 @@ export default function App() {
   const [daily, setDaily] = useState({ date: todayStr(), xp: 0 });
   const [muted, setMuted] = useState(false);
   const [freezes, setFreezes] = useState(0);     // streak freezes bought with gems
+  const [owned, setOwned] = useState({});        // { hat_party: true, ... } wardrobe items bought with gems
+  const [look, setLook] = useState(DEFAULT_LOOK); // what the frog is wearing: { skin, hat, eyes }
+  const [badges, setBadges] = useState({});      // { first_leap: "2026-12-03", ... }
+  const [stats, setStats] = useState({ lessons: 0, perfect: 0, bestCombo: 0, memory3: 0 }); // lifetime counters for badges
+  const [memory, setMemory] = useState({ date: null, plays: 0 }); // Memory Pond gem rewards given today
+  const [toasts, setToasts] = useState([]);      // badge pop-ups waiting to show (first one is on screen)
+  const [showTrophies, setShowTrophies] = useState(false);
+  const [game, setGame] = useState(null);        // Memory Pond cards for the current game
+  const silentBadges = useRef(true);             // first badge check after loading a profile is silent
   const [lastStudy, setLastStudy] = useState(null); // last day a lesson was finished
   const [missed, setMissed] = useState({});      // { es: { "the cat": 2, ... } } words to review
   const [notice, setNotice] = useState("");      // one-line banner on the path screen
@@ -630,6 +735,7 @@ export default function App() {
   const [sessionTotal, setSessionTotal] = useState(0);
   const [solved, setSolved] = useState(0);      // exercises finished correctly; drives the progress bar so it never goes backwards
   const [combo, setCombo] = useState(0);        // first-try answers in a row
+  const [pop, setPop] = useState(null);         // last reward popup { id, xp, combo }
   const [bestCombo, setBestCombo] = useState(0);
   const [reward, setReward] = useState(null);   // frozen result of the finished lesson, for the complete screen
   const heartsTimer = useRef(null);
@@ -647,6 +753,24 @@ export default function App() {
   const missedList = useMemo(() => Object.keys(missed[language] || {}), [missed, language]);
 
   useEffect(() => () => clearTimeout(heartsTimer.current), []);
+
+  /* ---- badges: the single place that checks and awards them ---- */
+  useEffect(() => {
+    if (!loaded) return;
+    const done = Object.values(courses).map((c) => (c.completed || []).length);
+    const ctx = { stats, streak, gems, xp, owned, lessons: Math.max(stats.lessons, done.reduce((a, b) => a + b, 0)), langs: done.filter((n) => n > 0).length };
+    const fresh = BADGES.filter((b) => !badges[b.id] && b.test(ctx));
+    if (!fresh.length) { silentBadges.current = false; return; }
+    setBadges((prev) => { const n = { ...prev }; fresh.forEach((b) => { if (!n[b.id]) n[b.id] = todayStr(); }); return n; });
+    if (silentBadges.current) { silentBadges.current = false; return; } // badges earned before this update: no pop-up storm
+    setToasts((q) => [...q, ...fresh.map((b) => ({ id: b.id + Date.now(), badge: b }))]);
+    beep("badge", muted); buzz([30, 50, 30], muted);
+  }, [loaded, stats, streak, gems, xp, owned, courses, badges]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!toasts.length) return;
+    const t = setTimeout(() => setToasts((q) => q.slice(1)), 3600);
+    return () => clearTimeout(t);
+  }, [toasts[0]?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Browsers load speech voices asynchronously; re-render once they arrive so audio features switch on.
   useEffect(() => {
@@ -668,6 +792,15 @@ export default function App() {
     setLastStudy(s.lastStudy);
     setFreezes(s.freezes);
     setMissed(data.missed || {});
+    // Wardrobe: keep only real items, and only equip what is actually owned (guards against edited/corrupt saves).
+    const own = Object.fromEntries(Object.keys(data.owned || {}).filter((k) => COSMETICS[k]).map((k) => [k, true]));
+    setOwned(own);
+    const lk = data.look || {};
+    setLook({ skin: own[lk.skin] && COSMETICS[lk.skin].slot === "skin" ? lk.skin : null, hat: own[lk.hat] && COSMETICS[lk.hat].slot === "hat" ? lk.hat : null, eyes: own[lk.eyes] && COSMETICS[lk.eyes].slot === "eyes" ? lk.eyes : null });
+    setBadges(data.badges || {});
+    setStats({ lessons: 0, perfect: 0, bestCombo: 0, memory3: 0, ...(data.stats || {}) });
+    setMemory(data.memory || { date: null, plays: 0 });
+    silentBadges.current = true; // badges earned before this update are granted quietly
     setLanguage(data.language || null);
     setCourses(data.courses || {});
     setDaily(data.daily || { date: todayStr(), xp: 0 });
@@ -741,7 +874,7 @@ export default function App() {
       }
       if (credential) await store.set(`auth:${key}`, credential);
       await store.set(`lock:${key}`, "");
-      data = data || { xp: 0, gems: 0, streak: 0, lastStudy: null, freezes: 0, missed: {}, language: null, courses: {}, daily: { date: todayStr(), xp: 0 }, muted: false };
+      data = data || { xp: 0, gems: 0, streak: 0, lastStudy: null, freezes: 0, missed: {}, owned: {}, look: DEFAULT_LOOK, badges: {}, memory: { date: null, plays: 0 }, language: null, courses: {}, daily: { date: todayStr(), xp: 0 }, muted: false };
       await store.set(`profile:${key}`, JSON.stringify(data));
       await store.set("session:last", remember ? JSON.stringify({ user: clean, exp: Date.now() + SESSION_DAYS * 864e5 }) : "");
       loadProfile(clean, data);
@@ -752,9 +885,9 @@ export default function App() {
 
   useEffect(() => {
     if (!loaded || !username) return;
-    const payload = { xp, gems, streak, lastStudy, freezes, missed, language, courses, daily, muted };
+    const payload = { xp, gems, streak, lastStudy, freezes, missed, owned, look, badges, stats, memory, language, courses, daily, muted };
     store.set(`profile:${username.toLowerCase()}`, JSON.stringify(payload));
-  }, [xp, gems, streak, lastStudy, freezes, missed, language, courses, daily, muted, loaded, username]);
+  }, [xp, gems, streak, lastStudy, freezes, missed, owned, look, badges, stats, memory, language, courses, daily, muted, loaded, username]);
 
   function handleLogout() {
     clearTimeout(heartsTimer.current);
@@ -764,10 +897,27 @@ export default function App() {
     setScreen("auth");
     setXp(0); setGems(0); setStreak(0); setLanguage(null); setCourses({});
     setLastStudy(null); setFreezes(0); setMissed({}); setNotice(""); setShowShop(false);
+    setOwned({}); setLook(DEFAULT_LOOK); setBadges({}); setStats({ lessons: 0, perfect: 0, bestCombo: 0, memory3: 0 });
+    setMemory({ date: null, plays: 0 }); setToasts([]); setShowTrophies(false); setGame(null);
     setDaily({ date: todayStr(), xp: 0 }); setMuted(false);
     setActiveIdx(null); setPractice(null); setQueue([]);
   }
 
+  function buyItem(id) {
+    const it = COSMETICS[id];
+    if (!it || owned[id] || gems < it.cost) return;
+    setGems((g) => g - it.cost);
+    setOwned((o) => ({ ...o, [id]: true }));
+    setLook((l) => ({ ...l, [it.slot]: id })); // wear it right away
+    beep("buy", muted); buzz([20, 30, 20], muted);
+  }
+  // Wear an owned item; tapping the one already worn takes it off (skins go back to classic green).
+  function wearItem(id) {
+    const it = COSMETICS[id];
+    if (!it || !owned[id]) return;
+    setLook((l) => ({ ...l, [it.slot]: l[it.slot] === id ? null : id }));
+    beep("good", muted);
+  }
   function buyFreeze() {
     if (gems < FREEZE_COST || freezes >= MAX_FREEZES) return;
     setGems((g) => g - FREEZE_COST);
@@ -827,6 +977,30 @@ export default function App() {
     startQueue(lsn);
     setScreen("lesson");
   }
+  /* ---- Memory Pond: only words from lessons already finished, so it reinforces what you learned ---- */
+  function unlockedWordIdxs() {
+    const set = new Set();
+    (courses[language]?.completed ?? []).forEach((li) => (LESSON_DEFS[li]?.[1] || []).forEach((i) => set.add(i)));
+    return [...set];
+  }
+  function startMemory() {
+    const idxs = unlockedWordIdxs();
+    if (idxs.length < 4 || !pool.length) return;
+    const picks = shuffle(idxs).slice(0, 6);
+    const cards = shuffle(picks.flatMap((i) => [{ pair: i, text: pool[i].from, side: "from" }, { pair: i, text: pool[i].to, side: "to" }])).map((c, id) => ({ ...c, id }));
+    setGame({ cards, pairs: picks.length, key: Date.now() });
+    setPractice(null);
+    setScreen("memory");
+  }
+  // Gems only for the first 2 games each day (2/4/6 for 1/2/3 stars), so it can't be farmed.
+  const memoryPlaysToday = memory.date === todayStr() ? memory.plays : 0;
+  const memoryGems = (stars) => (memoryPlaysToday < 2 ? stars * 2 : 0);
+  function finishMemory(stars, gemGain) {
+    setMemory({ date: todayStr(), plays: memoryPlaysToday + 1 });
+    if (gemGain) setGems((g) => g + gemGain);
+    if (stars === 3) setStats((s) => ({ ...s, memory3: s.memory3 + 1 }));
+  }
+
   function goPath() { clearTimeout(heartsTimer.current); setPractice(null); setScreen("path"); }
   const exitLesson = goPath;
 
@@ -834,7 +1008,8 @@ export default function App() {
   const backRef = useRef(() => false);
   backRef.current = () => {
     if (showShop) { setShowShop(false); return true; }
-    if (screen === "lesson" || screen === "story" || screen === "hearts" || screen === "complete") { goPath(); return true; }
+    if (showTrophies) { setShowTrophies(false); return true; }
+    if (screen === "lesson" || screen === "story" || screen === "hearts" || screen === "complete" || screen === "memory") { goPath(); return true; }
     if (screen === "language" && language) { setScreen("path"); return true; }
     return false; // on the path or sign-in screen: let the app minimise
   };
@@ -849,12 +1024,14 @@ export default function App() {
     setIsCorrect(correct);
     setChecked(true);
     setTypeGrade(grade || null);
-    beep(correct ? "good" : "bad", muted);
     const key = wordKey(exercise);
     if (correct) {
+      const nextCombo = exercise.retry ? 0 : combo + 1;
+      beep(nextCombo >= 3 ? "combo" : "good", muted);
+      buzz(nextCombo >= 3 ? [25, 40, 25] : 20, muted);
+      setPop({ id: Date.now(), xp: exercise.retry ? 0 : 10 + comboBonus(nextCombo), combo: nextCombo });
       setSolved((n) => n + 1);
       if (!exercise.retry) {
-        const nextCombo = combo + 1;
         setCombo(nextCombo);
         setBestCombo((b) => Math.max(b, nextCombo));
         setSessionXp((x) => x + 10 + comboBonus(nextCombo));
@@ -863,6 +1040,8 @@ export default function App() {
         if (practice && key) setMissed((m) => { const cur = { ...(m[language] || {}) }; delete cur[key]; return { ...m, [language]: cur }; });
       }
     } else {
+      beep("bad", muted);
+      buzz(90, muted);
       loseHeart();
       setCombo(0);
       if (key) setMissed((m) => ({ ...m, [language]: { ...(m[language] || {}), [key]: ((m[language] || {})[key] || 0) + 1 } }));
@@ -896,9 +1075,12 @@ export default function App() {
     setIsCorrect(true);
     setChecked(true);
     setSolved((n) => n + 1);
-    beep("good", muted);
-    if (mistakes === 0 && !exercise.retry) {
-      const nextCombo = combo + 1;
+    const clean = mistakes === 0 && !exercise.retry;
+    const nextCombo = clean ? combo + 1 : 0;
+    beep(nextCombo >= 3 ? "combo" : "good", muted);
+    buzz(nextCombo >= 3 ? [25, 40, 25] : 20, muted);
+    setPop({ id: Date.now(), xp: clean ? 10 + comboBonus(nextCombo) : 0, combo: nextCombo });
+    if (clean) {
       setCombo(nextCombo);
       setBestCombo((b) => Math.max(b, nextCombo));
       setSessionXp((x) => x + 10 + comboBonus(nextCombo));
@@ -925,6 +1107,7 @@ export default function App() {
       // Studying (not just opening the app) is what grows the streak.
       const st = streakAfterStudy(streak, lastStudy);
       const tips = TIPS[language] || [];
+      if (!isPractice) setStats((s) => ({ ...s, lessons: s.lessons + 1, perfect: s.perfect + (perfect ? 1 : 0), bestCombo: Math.max(s.bestCombo, bestCombo) }));
       setStreak(st.streak);
       setLastStudy(st.lastStudy);
       addXp(xpGain);
@@ -978,6 +1161,14 @@ export default function App() {
         @keyframes frogBob{0%,100%{transform:translateY(0) rotateY(-16deg);}50%{transform:translateY(-8px) rotateY(16deg);}}
         @keyframes shadowPulse{0%,100%{transform:scale(1);opacity:.9;}50%{transform:scale(.8);opacity:.5;}}
         @keyframes shake { 0%,100%{transform:translateX(0);} 25%{transform:translateX(-5px);} 75%{transform:translateX(5px);} }
+        @keyframes frogHop { 0%{transform:translateY(0) scale(1,1);} 30%{transform:translateY(-18px) scale(.92,1.1);} 70%{transform:translateY(-6px);} 100%{transform:translateY(0) scale(1.08,.92);} }
+        @keyframes flicker { 0%{transform:translateY(0);} 100%{transform:translateY(-3px) scale(1.1);} }
+        @keyframes floatUp { 0%{transform:translate(-50%,6px) scale(.6);opacity:0;} 20%{transform:translate(-50%,-10px) scale(1.15);opacity:1;} 100%{transform:translate(-50%,-46px) scale(1);opacity:0;} }
+        @keyframes burst { 0%{transform:translate(0,0) scale(1);opacity:1;} 100%{transform:translate(var(--dx),var(--dy)) scale(.2) rotate(200deg);opacity:0;} }
+        @keyframes toastIn { 0%{transform:translate(-50%,-90px);opacity:0;} 12%{transform:translate(-50%,0);opacity:1;} 88%{transform:translate(-50%,0);opacity:1;} 100%{transform:translate(-50%,-90px);opacity:0;} }
+        @keyframes cardPop { 0%{transform:scale(1);} 50%{transform:scale(1.12);} 100%{transform:scale(1);} }
+        @keyframes sheetUp { from{transform:translateY(40px);opacity:0;} to{transform:translateY(0);opacity:1;} }
+        @keyframes wiggle { 0%,100%{transform:rotate(0);} 25%{transform:rotate(-8deg);} 75%{transform:rotate(8deg);} }
         button { font-family: inherit; }
         .node-btn:active { transform: translateY(2px); }
         .flag-btn:hover { transform: translateY(-3px); }
@@ -993,6 +1184,8 @@ export default function App() {
         border: phone ? "none" : `4px solid ${C.ink}`, boxShadow: phone ? "none" : `0 10px 0 ${C.ink}, 0 30px 50px rgba(28,27,41,0.25)`,
         overflow: "hidden", height: phone ? "100vh" : "min(800px, calc(100vh - 36px))", minHeight: 480, display: "flex", flexDirection: "column", position: "relative",
       }}>
+        <SkinCtx.Provider value={look}>
+        {toasts.length > 0 && <BadgeToast key={toasts[0].id} badge={toasts[0].badge} />}
         {booting && (
           <div style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center" }}><PixelFrog px={7} mood="happy" /></div>
         )}
@@ -1005,6 +1198,7 @@ export default function App() {
             username={username} xp={xp} gems={gems} streak={streak} dailyXp={dailyXp}
             freezes={freezes} notice={notice} onDismissNotice={() => setNotice("")}
             missedCount={missedList.length} onPractice={startPractice} onShop={() => setShowShop(true)}
+            memoryReady={unlockedWordIdxs().length >= 4} onMemory={startMemory} badgeCount={Object.keys(badges).length} onTrophies={() => setShowTrophies(true)}
             muted={muted} onToggleMute={() => setMuted((m) => !m)}
             units={units} completed={completedSet} pointer={pointer}
             flag={COURSES[language]?.flag} langName={COURSES[language]?.name}
@@ -1014,8 +1208,10 @@ export default function App() {
           />
         )}
         {screen === "path" && showShop && (
-          <ShopSheet gems={gems} freezes={freezes} onBuy={buyFreeze} onClose={() => setShowShop(false)} />
+          <ShopSheet gems={gems} freezes={freezes} owned={owned} look={look} onBuy={buyFreeze} onBuyItem={buyItem} onWear={wearItem}
+            onClassic={() => setLook((l) => ({ ...l, skin: null }))} onClose={() => setShowShop(false)} />
         )}
+        {screen === "path" && showTrophies && <TrophySheet badges={badges} onClose={() => setShowTrophies(false)} />}
         {screen === "story" && lesson && (
           <StoryScreen
             chapter={STORIES[activeIdx]?.[0]} text={STORIES[activeIdx]?.[1]} leapLine={STORIES[activeIdx]?.[2]}
@@ -1027,7 +1223,7 @@ export default function App() {
         {screen === "lesson" && lesson && exercise && (
           <LessonScreen
             story={practice ? "Let's fix the words that tripped us up!" : STORIES[activeIdx]?.[2]} pool={pool} langName={COURSES[language]?.name} code={language}
-            total={sessionTotal} solved={solved} combo={combo} exercise={exercise} exIdx={exIdx} hearts={hearts}
+            total={sessionTotal} solved={solved} combo={combo} pop={pop} exercise={exercise} exIdx={exIdx} hearts={hearts}
             selected={selected} setSelected={setSelected} typed={typed} setTyped={setTyped} typeGrade={typeGrade}
             buildAns={buildAns} bankRemaining={bankRemaining} toggleBuildWord={toggleBuildWord}
             checked={checked} isCorrect={isCorrect}
@@ -1040,6 +1236,11 @@ export default function App() {
           <CompleteScreen reward={reward} dailyXp={dailyXp} onContinue={goPath} />
         )}
         {screen === "hearts" && <HeartsScreen onRefill={refillAndRestart} onExit={goPath} />}
+        {screen === "memory" && game && (
+          <MemoryGame key={game.key} cards={game.cards} pairs={game.pairs} code={language} muted={muted}
+            gemsFor={memoryGems} onFinish={finishMemory} onAgain={startMemory} onExit={goPath} />
+        )}
+        </SkinCtx.Provider>
       </div>
     </div>
   );
@@ -1194,7 +1395,7 @@ function LanguageScreen({ current, onChoose, onLogout, username }) {
 /* ---------------------------------------------------------
    PATH SCREEN
 --------------------------------------------------------- */
-function PathScreen({ username, xp, gems, streak, dailyXp, freezes, notice, onDismissNotice, missedCount, onPractice, onShop, muted, onToggleMute, units, completed, pointer, flag, langName, onOpen, onSwitchLanguage, onLogout }) {
+function PathScreen({ username, xp, gems, streak, dailyXp, freezes, notice, onDismissNotice, missedCount, onPractice, onShop, memoryReady, onMemory, badgeCount, onTrophies, muted, onToggleMute, units, completed, pointer, flag, langName, onOpen, onSwitchLanguage, onLogout }) {
   const allLessons = useMemo(() => flattenUnits(units), [units]);
   const goalPct = Math.min(100, (dailyXp / DAILY_GOAL) * 100);
   const goalMet = dailyXp >= DAILY_GOAL;
@@ -1252,6 +1453,24 @@ function PathScreen({ username, xp, gems, streak, dailyXp, freezes, notice, onDi
             <button onClick={onDismissNotice} aria-label="Dismiss" style={{ background: "none", border: "none", cursor: "pointer", padding: 2, display: "flex" }}><X size={16} color="#1F6FA8" /></button>
           </div>
         )}
+        <div style={{ display: "flex", gap: 10, marginBottom: 14 }}>
+          <button onClick={onMemory} disabled={!memoryReady} className="flag-btn" aria-label={memoryReady ? "Play Memory Pond" : "Memory Pond unlocks after your first lesson"}
+            style={{ flex: 1, display: "flex", alignItems: "center", gap: 8, background: memoryReady ? "#EAF4FF" : C.muted, border: `2px solid ${memoryReady ? "#6DB9E8" : C.cardBorder}`, borderRadius: 14, padding: "10px 12px", cursor: memoryReady ? "pointer" : "not-allowed", textAlign: "left", opacity: memoryReady ? 1 : 0.7 }}>
+            <span style={{ fontSize: 24 }}>{memoryReady ? "🃏" : "🔒"}</span>
+            <span>
+              <span style={{ display: "block", fontFamily: "'Fredoka', sans-serif", fontWeight: 700, fontSize: 14, color: "#1F6FA8" }}>Memory Pond</span>
+              <span style={{ fontSize: 11, color: C.inkSoft, fontWeight: 600 }}>{memoryReady ? "Flip & match · win gems" : "Finish lesson 1"}</span>
+            </span>
+          </button>
+          <button onClick={onTrophies} className="flag-btn" aria-label={`Trophies, ${badgeCount} earned`}
+            style={{ flex: 1, display: "flex", alignItems: "center", gap: 8, background: "#FFF8E1", border: `2px solid ${C.gold}`, borderRadius: 14, padding: "10px 12px", cursor: "pointer", textAlign: "left" }}>
+            <span style={{ fontSize: 24 }}>🏅</span>
+            <span>
+              <span style={{ display: "block", fontFamily: "'Fredoka', sans-serif", fontWeight: 700, fontSize: 14, color: "#8A6100" }}>Trophies</span>
+              <span style={{ fontSize: 11, color: C.inkSoft, fontWeight: 600 }}>{badgeCount}/{BADGES.length} earned</span>
+            </span>
+          </button>
+        </div>
         {missedCount > 0 && (
           <button onClick={onPractice} className="flag-btn" style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "#FFF1F4", border: `2px solid ${C.error}`, borderRadius: 14, padding: "10px 14px", marginBottom: 18, cursor: "pointer", textAlign: "left" }}>
             <Dumbbell size={22} color={C.errorDark} />
@@ -1317,9 +1536,29 @@ function PathScreen({ username, xp, gems, streak, dailyXp, freezes, notice, onDi
 /* ---------------------------------------------------------
    LESSON SCREEN
 --------------------------------------------------------- */
-function LessonScreen({ story, pool, langName, code, total, solved, combo, exercise, exIdx, hearts, selected, setSelected, typed, setTyped, typeGrade, buildAns, bankRemaining, toggleBuildWord, checked, isCorrect, onCheck, onContinue, onMatchWrong, onMatchDone, onExit }) {
+/* "+10 XP" floating up from the footer, with a sparkle burst. Bigger and gold when a combo is on. */
+function RewardPop({ pop }) {
+  const hot = pop.combo >= 3;
+  const n = hot ? 16 : 8;
+  const sparks = useRef(Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2 + Math.random() * 0.4, r = (hot ? 70 : 46) + Math.random() * 26;
+    return { dx: Math.cos(a) * r, dy: Math.sin(a) * r - 14, color: [C.gold, C.brand, C.success, C.error, "#fff"][i % 5], d: Math.random() * 0.1 };
+  })).current;
+  return (
+    <div aria-hidden="true" style={{ position: "absolute", left: "50%", top: -6, width: 0, height: 0, pointerEvents: "none", zIndex: 5 }}>
+      {sparks.map((s, i) => (
+        <span key={i} style={{ position: "absolute", width: 7, height: 7, borderRadius: 2, background: s.color, "--dx": `${s.dx}px`, "--dy": `${s.dy}px`, animation: `burst 650ms ease-out ${s.d}s forwards` }} />
+      ))}
+      <div style={{ position: "absolute", left: 0, transform: "translateX(-50%)", whiteSpace: "nowrap", fontFamily: PX, fontSize: hot ? 13 : 11, color: hot ? "#B85C00" : C.successDark, textShadow: "0 2px 0 #fff", animation: "floatUp 1000ms ease-out forwards" }}>
+        {pop.xp > 0 ? `+${pop.xp} XP` : "GOOD!"}{hot ? ` x${pop.combo}` : ""}
+      </div>
+    </div>
+  );
+}
+const CHEERS = ["Ribbit! Nailed it!", "Hop hop hooray!", "Splash! Perfect!", "Lily-pad legend!", "Croak-tastic!", "You're a natural!", "Ribbit-ribbit! Yes!"];
+const OOPS = ["Oops! Let's see why.", "Plop! Into the pond. Let's look.", "Not quite. Learn it, then leap!", "Almost! Check the answer below."];
+function LessonScreen({ story, pool, langName, code, total, solved, combo, pop, exercise, exIdx, hearts, selected, setSelected, typed, setTyped, typeGrade, buildAns, bankRemaining, toggleBuildWord, checked, isCorrect, onCheck, onContinue, onMatchWrong, onMatchDone, onExit }) {
   const type = exercise.type;
-  const progress = Math.min(100, (solved / Math.max(1, total)) * 100); // only grows on correct answers, never jumps back
   const isPick = type === "select" || type === "listen";
   const canCheck = isPick ? selected !== null : type === "build" ? buildAns.length === exercise.target.length : type === "type" ? typed.trim().length > 0 : false;
   const fromOf = (t) => pool.find((p) => p.to === t)?.from;
@@ -1341,8 +1580,8 @@ function LessonScreen({ story, pool, langName, code, total, solved, combo, exerc
 
   const bubble = checked
     ? (isCorrect
-      ? (typeGrade === "close" ? "Almost! Watch the accents." : combo >= 3 ? `${combo} in a row! Combo bonus +${comboBonus(combo)} XP!` : "Ribbit! Nailed it!")
-      : "Oops! Let's see why.")
+      ? (typeGrade === "close" ? "Almost! Watch the accents." : combo >= 3 ? `${combo} in a row! Combo bonus +${comboBonus(combo)} XP!` : CHEERS[exIdx % CHEERS.length])
+      : OOPS[exIdx % OOPS.length])
     : exercise.retry ? "Second chance, you've got this!" : story;
   const prompt =
     type === "select" ? <>Pick the translation of “{exercise.prompt}”</>
@@ -1382,15 +1621,16 @@ function LessonScreen({ story, pool, langName, code, total, solved, combo, exerc
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      <div style={{ padding: "18px 20px 14px", display: "flex", alignItems: "center", gap: 14 }}>
+      <div style={{ padding: "16px 20px 8px", display: "flex", alignItems: "center", gap: 12 }}>
         <button onClick={onExit} aria-label="Quit lesson" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}>
           <X size={22} color={C.inkSoft} />
         </button>
-        <div style={{ flex: 1, height: 14, background: C.muted, borderRadius: 8, overflow: "hidden" }} role="progressbar" aria-valuemin={0} aria-valuemax={total} aria-valuenow={solved} aria-label="Lesson progress">
-          <div style={{ height: "100%", width: `${progress}%`, background: C.success, borderRadius: 8, transition: "width 300ms ease" }} />
-        </div>
-        {combo >= 2 && <span title="Answers right in a row" style={{ fontFamily: PX, fontSize: 8, color: C.ink, background: C.gold, borderRadius: 6, padding: "5px 6px", whiteSpace: "nowrap" }}>x{combo}</span>}
+        <div style={{ flex: 1 }} />
+        {combo >= 2 && <span title="Answers right in a row" style={{ fontFamily: PX, fontSize: 8, color: C.ink, background: C.gold, borderRadius: 6, padding: "5px 6px", whiteSpace: "nowrap", animation: "popIn 250ms ease" }}>COMBO x{combo}</span>}
         <HeartRow hearts={hearts} />
+      </div>
+      <div style={{ padding: "0 20px 12px", display: "flex" }}>
+        <PondProgress solved={solved} total={total} combo={combo} />
       </div>
 
       <div style={{ flex: 1, minHeight: 0, padding: "20px 22px", overflowY: "auto" }}>
@@ -1491,7 +1731,8 @@ function LessonScreen({ story, pool, langName, code, total, solved, combo, exerc
         )}
       </div>
 
-      <div style={{ padding: "16px 20px 20px", background: checked ? (isCorrect ? "#E3FBEF" : "#FFE7EC") : "transparent", borderTop: checked ? "none" : `1px solid ${C.cardBorder}`, animation: checked && !isCorrect ? "shakeX 300ms ease" : "none" }}>
+      <div style={{ position: "relative", padding: "16px 20px 20px", background: checked ? (isCorrect ? "#E3FBEF" : "#FFE7EC") : "transparent", borderTop: checked ? "none" : `1px solid ${C.cardBorder}`, animation: checked && !isCorrect ? "shakeX 300ms ease" : "none" }}>
+        {checked && isCorrect && pop && <RewardPop key={pop.id} pop={pop} />}
         {checked && (
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12, color: isCorrect ? C.successDark : C.errorDark, fontFamily: "'Fredoka', sans-serif", fontWeight: 600, fontSize: 15 }}>
             {isCorrect ? <Check size={20} /> : <X size={20} />}
@@ -1613,35 +1854,211 @@ function CompleteScreen({ reward, dailyXp, onContinue }) {
   );
 }
 
-/* Gem shop: a place to spend what you earn. */
-function ShopSheet({ gems, freezes, onBuy, onClose }) {
+/* Gem shop: boosts and the wardrobe. */
+function ShopSheet({ gems, freezes, owned, look, onBuy, onBuyItem, onWear, onClassic, onClose }) {
+  const [tab, setTab] = useState("wardrobe");
   const full = freezes >= MAX_FREEZES;
   const afford = gems >= FREEZE_COST;
+  const tabBtn = (id, label) => (
+    <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+      style={{ flex: 1, padding: "9px 0", borderRadius: 10, border: "none", cursor: "pointer", fontFamily: "'Fredoka', sans-serif", fontWeight: 600, fontSize: 13.5, background: tab === id ? "#fff" : "transparent", color: tab === id ? C.brand : C.inkSoft, boxShadow: tab === id ? "0 2px 6px rgba(79,63,240,0.15)" : "none" }}>
+      {label}
+    </button>
+  );
+  const smallBtn = { padding: "8px 4px", fontSize: 9, borderRadius: 10 };
+  const itemCard = ({ key, preview, name, worn, own, cost, onTap }) => (
+    <div key={key} style={{ background: worn ? "#E3FBEF" : "#fff", border: `2px solid ${worn ? C.success : C.cardBorder}`, borderRadius: 14, padding: "10px 8px 8px", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+      <div style={{ height: 66, display: "flex", alignItems: "flex-end", justifyContent: "center" }}>{preview}</div>
+      <div style={{ fontFamily: "'Fredoka', sans-serif", fontWeight: 600, fontSize: 13, textAlign: "center" }}>{name}</div>
+      <ChunkyButton onClick={onTap} disabled={!own && gems < cost} bg={worn ? C.success : C.brand} bgDark={worn ? C.successDark : C.brandDark} style={smallBtn}
+        aria-label={worn ? `Take off ${name}` : own ? `Wear ${name}` : `Buy ${name} for ${cost} gems`}>
+        {worn ? "WORN ✓" : own ? "WEAR" : `${cost} GEMS`}
+      </ChunkyButton>
+    </div>
+  );
   return (
     <div role="dialog" aria-modal="true" aria-label="Shop" onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(28,27,41,.55)", display: "flex", alignItems: "flex-end", zIndex: 10 }}>
-      <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", background: C.paper, borderRadius: "22px 22px 0 0", padding: "20px 22px 24px", borderTop: `4px solid ${C.ink}` }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxHeight: "92%", overflowY: "auto", background: C.paper, borderRadius: "22px 22px 0 0", padding: "18px 20px 24px", borderTop: `4px solid ${C.ink}`, animation: "sheetUp 220ms ease-out" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
           <div style={{ fontFamily: "'Fredoka', sans-serif", fontWeight: 700, fontSize: 20 }}>Gem shop</div>
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}><PixelSprite rows={GEM} pal={GEM_PAL} px={3} /><b style={{ fontFamily: "'Fredoka', sans-serif" }}>{gems}</b>
             <button onClick={onClose} aria-label="Close shop" style={{ background: "none", border: "none", cursor: "pointer", padding: 4, marginLeft: 6 }}><X size={20} color={C.inkSoft} /></button>
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, background: "#E8F5FF", border: "2px solid #B9E0FA", borderRadius: 16, padding: "14px" }}>
-          <Snowflake size={34} color="#3AA7E8" />
-          <div style={{ flex: 1 }}>
-            <div style={{ fontFamily: "'Fredoka', sans-serif", fontWeight: 700, fontSize: 16 }}>Streak freeze</div>
-            <div style={{ fontSize: 12.5, color: C.inkSoft, lineHeight: 1.4 }}>Miss a day and your streak survives. You own {freezes}/{MAX_FREEZES}.</div>
-          </div>
+        <div role="tablist" style={{ display: "flex", background: C.muted, borderRadius: 14, padding: 4, marginBottom: 14 }}>
+          {tabBtn("wardrobe", "Wardrobe")}{tabBtn("boosts", "Boosts")}
         </div>
-        <div style={{ marginTop: 16 }}>
-          <ChunkyButton onClick={onBuy} disabled={full || !afford} bg={C.brand} bgDark={C.brandDark}>
-            {full ? "FREEZES FULL" : afford ? `BUY FOR ${FREEZE_COST} GEMS` : `NEED ${FREEZE_COST - gems} MORE GEMS`}
-          </ChunkyButton>
+
+        {tab === "boosts" && (
+          <>
+            <div style={{ display: "flex", alignItems: "center", gap: 12, background: "#E8F5FF", border: "2px solid #B9E0FA", borderRadius: 16, padding: "14px" }}>
+              <Snowflake size={34} color="#3AA7E8" />
+              <div style={{ flex: 1 }}>
+                <div style={{ fontFamily: "'Fredoka', sans-serif", fontWeight: 700, fontSize: 16 }}>Streak freeze</div>
+                <div style={{ fontSize: 12.5, color: C.inkSoft, lineHeight: 1.4 }}>Miss a day and your streak survives. You own {freezes}/{MAX_FREEZES}.</div>
+              </div>
+            </div>
+            <div style={{ marginTop: 16 }}>
+              <ChunkyButton onClick={onBuy} disabled={full || !afford} bg={C.brand} bgDark={C.brandDark}>
+                {full ? "FREEZES FULL" : afford ? `BUY FOR ${FREEZE_COST} GEMS` : `NEED ${FREEZE_COST - gems} MORE GEMS`}
+              </ChunkyButton>
+            </div>
+          </>
+        )}
+
+        {tab === "wardrobe" && (
+          <>
+            <div style={{ display: "flex", justifyContent: "center", padding: "14px 0 10px", background: "linear-gradient(#EAF4FF, #F6F0FF)", borderRadius: 16, marginBottom: 14, border: `2px solid ${C.cardBorder}` }}>
+              <PixelFrog px={6} mood="happy" />
+            </div>
+            {COSMETIC_SLOTS.map(([slot, label]) => {
+              const items = Object.entries(COSMETICS).filter(([, it]) => it.slot === slot);
+              return (
+                <div key={slot} style={{ marginBottom: 14 }}>
+                  <div style={{ fontFamily: PX, fontSize: 9, color: C.inkSoft, marginBottom: 8 }}>{label.toUpperCase()}</div>
+                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                    {slot === "skin" && itemCard({ key: "classic", preview: <PixelFrog px={3} still look={{ ...look, skin: null }} />, name: "Classic Green", worn: !look.skin, own: true, cost: 0, onTap: onClassic })}
+                    {items.map(([id, it]) => itemCard({ key: id, preview: <PixelFrog px={3} still look={{ ...DEFAULT_LOOK, ...(slot === "skin" ? {} : { skin: look.skin }), [slot]: id }} />, name: it.name, worn: look[slot] === id, own: !!owned[id], cost: it.cost, onTap: () => (owned[id] ? onWear(id) : onBuyItem(id)) }))}
+                  </div>
+                </div>
+              );
+            })}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/* Pop-up that slides in from the top when a badge is earned. */
+function BadgeToast({ badge }) {
+  return (
+    <div role="status" style={{ position: "absolute", top: 12, left: "50%", zIndex: 30, display: "flex", alignItems: "center", gap: 12, background: C.ink, color: "#fff", borderRadius: 16, padding: "10px 16px", boxShadow: "0 6px 0 rgba(0,0,0,.25)", border: `2px solid ${C.gold}`, width: "max-content", maxWidth: "92%", animation: "toastIn 3600ms ease forwards" }}>
+      <span style={{ fontSize: 28, animation: "wiggle 700ms ease 2" }}>{badge.icon}</span>
+      <span>
+        <span style={{ display: "block", fontFamily: PX, fontSize: 8, color: C.gold, marginBottom: 4 }}>BADGE UNLOCKED</span>
+        <span style={{ fontFamily: "'Fredoka', sans-serif", fontWeight: 600, fontSize: 15 }}>{badge.name}</span>
+      </span>
+    </div>
+  );
+}
+
+/* Trophy shelf: every badge, earned or not, with what it takes. */
+function TrophySheet({ badges, onClose }) {
+  const got = BADGES.filter((b) => badges[b.id]).length;
+  return (
+    <div role="dialog" aria-modal="true" aria-label="Trophies" onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(28,27,41,.55)", display: "flex", alignItems: "flex-end", zIndex: 10 }}>
+      <div onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxHeight: "88%", overflowY: "auto", background: C.paper, borderRadius: "22px 22px 0 0", padding: "18px 20px 24px", borderTop: `4px solid ${C.ink}`, animation: "sheetUp 220ms ease-out" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+          <div style={{ fontFamily: "'Fredoka', sans-serif", fontWeight: 700, fontSize: 20 }}>Trophies <span style={{ color: C.inkSoft, fontSize: 14 }}>{got}/{BADGES.length}</span></div>
+          <button onClick={onClose} aria-label="Close trophies" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}><X size={20} color={C.inkSoft} /></button>
+        </div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+          {BADGES.map((b) => {
+            const has = !!badges[b.id];
+            return (
+              <div key={b.id} data-badge={b.id} data-earned={has} style={{ background: has ? "#fff" : C.muted, border: `2px solid ${has ? C.gold : C.cardBorder}`, borderRadius: 14, padding: "12px 8px", textAlign: "center", opacity: has ? 1 : 0.75 }}>
+                <div style={{ fontSize: 30, filter: has ? "none" : "grayscale(1)" }}>{has ? b.icon : "🔒"}</div>
+                <div style={{ fontFamily: "'Fredoka', sans-serif", fontWeight: 600, fontSize: 13.5, marginTop: 4 }}>{b.name}</div>
+                <div style={{ fontSize: 11.5, color: C.inkSoft, lineHeight: 1.35, marginTop: 2 }}>{b.desc}</div>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>
   );
 }
+
+/* Memory Pond: flip cards to find each word and its translation. Uses only words from lessons you have finished. */
+function MemoryGame({ cards, pairs, code, muted, gemsFor, onFinish, onAgain, onExit }) {
+  const [open, setOpen] = useState([]);   // ids face-up right now (not yet matched)
+  const [done, setDone] = useState([]);   // pair ids already matched
+  const [moves, setMoves] = useState(0);
+  const [result, setResult] = useState(null);
+  const lock = useRef(false);
+  const timer = useRef(null);
+  const finished = useRef(false);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  function flip(card) {
+    if (lock.current || result || open.includes(card.id) || done.includes(card.pair)) return;
+    const next = [...open, card.id];
+    setOpen(next);
+    if (next.length < 2) return;
+    setMoves((m) => m + 1);
+    lock.current = true;
+    const [a, b] = next.map((id) => cards.find((c) => c.id === id));
+    if (a.pair === b.pair) {
+      beep("good", muted);
+      timer.current = setTimeout(() => {
+        setDone((d) => [...d, a.pair]); setOpen([]); lock.current = false;
+        speak((a.side === "to" ? a : b).text, code); // hear the new word when you find it
+      }, 380);
+    } else {
+      timer.current = setTimeout(() => { setOpen([]); lock.current = false; }, 850);
+    }
+  }
+  useEffect(() => {
+    if (finished.current || done.length !== pairs) return;
+    finished.current = true;
+    const stars = moves <= pairs + 2 ? 3 : moves <= pairs * 2 ? 2 : 1;
+    const gems = gemsFor(stars);
+    setResult({ stars, gems });
+    onFinish(stars, gems);
+    beep("done", muted);
+  }, [done]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const cols = cards.length <= 8 ? 4 : 3;
+  return (
+    <div style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+      <div style={{ padding: "18px 20px 8px", display: "flex", alignItems: "center", gap: 12 }}>
+        <button onClick={onExit} aria-label="Leave Memory Pond" style={{ background: "none", border: "none", cursor: "pointer", padding: 4 }}><X size={22} color={C.inkSoft} /></button>
+        <div style={{ flex: 1, fontFamily: "'Fredoka', sans-serif", fontWeight: 700, fontSize: 19 }}>Memory Pond</div>
+        <div aria-live="polite" style={{ fontFamily: PX, fontSize: 9, color: C.inkSoft }}>MOVES {moves}</div>
+      </div>
+      <div style={{ padding: "0 22px 12px", color: C.inkSoft, fontSize: 13.5, fontWeight: 600 }}>Flip two cards. Match each word with its translation. Fewer moves = more stars!</div>
+      <div style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "4px 20px 20px" }}>
+        {!result ? (
+          <div style={{ display: "grid", gridTemplateColumns: `repeat(${cols}, 1fr)`, gap: 10 }}>
+            {cards.map((c, i) => {
+              const matched = done.includes(c.pair), up = matched || open.includes(c.id);
+              return (
+                <button key={c.id} data-card={c.pair} data-up={up} onClick={() => flip(c)} aria-label={up ? c.text : `Card ${i + 1}, face down`} disabled={matched}
+                  style={{ height: 84, borderRadius: 14, cursor: matched ? "default" : "pointer", fontFamily: "'Fredoka', sans-serif", fontWeight: 600, fontSize: cols === 4 ? 13 : 15, lineHeight: 1.2, padding: 4,
+                    background: matched ? "#E3FBEF" : up ? "#fff" : C.brand,
+                    border: `2px solid ${matched ? C.success : up ? (c.side === "to" ? C.brand : C.goldDark) : C.brandDark}`,
+                    borderBottom: `5px solid ${matched ? C.successDark : up ? (c.side === "to" ? C.brandDark : C.goldDark) : C.brandDark}`,
+                    color: matched ? C.successDark : up ? C.ink : "#fff", animation: up && !matched ? "cardPop 260ms ease" : "none" }}>
+                  {up ? c.text : <span style={{ fontFamily: PX, fontSize: 16, opacity: 0.8 }}>?</span>}
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <div style={{ textAlign: "center", paddingTop: 20 }}>
+            <div style={{ display: "flex", justifyContent: "center", marginBottom: 14 }}><PixelFrog px={7} mood="happy" /></div>
+            <div style={{ fontFamily: PX, fontSize: 14, color: C.brand, margin: "18px 0 12px" }}>POND CLEARED!</div>
+            <div role="img" aria-label={`${result.stars} of 3 stars`} style={{ display: "flex", justifyContent: "center", gap: 8, marginBottom: 12 }}>
+              {[1, 2, 3].map((s) => <Star key={s} size={34} color={C.goldDark} fill={s <= result.stars ? C.gold : "none"} style={{ animation: s <= result.stars ? `popIn 400ms ease ${s * 0.15}s both` : "none" }} />)}
+            </div>
+            <div style={{ color: C.inkSoft, fontSize: 14.5, marginBottom: 6 }}>Cleared in {moves} moves</div>
+            <div style={{ fontWeight: 800, color: result.gems ? C.successDark : C.inkSoft, fontSize: 14.5, marginBottom: 22 }}>
+              {result.gems ? `+${result.gems} gems!` : "Daily gem limit reached. Play for fun!"}
+            </div>
+          </div>
+        )}
+      </div>
+      {result && (
+        <div style={{ padding: "12px 20px 20px", display: "flex", flexDirection: "column", gap: 10 }}>
+          <ChunkyButton onClick={() => onAgain()} bg={C.brand} bgDark={C.brandDark}>PLAY AGAIN</ChunkyButton>
+          <ChunkyButton onClick={onExit} bg={C.success} bgDark={C.successDark}>BACK TO PATH</ChunkyButton>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function ResultCard({ icon, label, value }) {
   return (
     <div style={{ background: C.muted, border: `1.5px solid ${C.mutedBorder}`, borderRadius: 16, padding: "14px 8px", display: "flex", flexDirection: "column", alignItems: "center", gap: 6, flex: 1, minWidth: 0 }}>
