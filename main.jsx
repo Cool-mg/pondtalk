@@ -5,8 +5,9 @@ import App from "./pondtalk.jsx";
 
 createRoot(document.getElementById("root")).render(<App />);
 
-// Inside the Android app the files are already bundled, so the offline cache is only for the browser version.
-if ("serviceWorker" in navigator && window.isSecureContext && !window.Capacitor?.isNativePlatform?.()) {
+// Inside the Android and desktop apps the files are already bundled, so the offline cache is only for the browser version.
+// (The desktop app loads from file://, where the cache would make the next start a blank window.)
+if ("serviceWorker" in navigator && window.isSecureContext && location.protocol.startsWith("http") && !window.Capacitor?.isNativePlatform?.()) {
   window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(() => {}));
 }
 

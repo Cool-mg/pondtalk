@@ -11,6 +11,10 @@ android/app/src/main/assets/public/
 android/app/src/main/assets/capacitor.config.json
 android/app/src/main/assets/capacitor.plugins.json
 android/capacitor-cordova-android-plugins/
+# Desktop build output (the desktop/ source files ARE committed)
+desktop/web/
+desktop/release/
+
 *.apk
 *.aab
 *.keystore
